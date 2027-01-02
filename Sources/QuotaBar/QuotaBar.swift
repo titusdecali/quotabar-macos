@@ -36,7 +36,6 @@ final class UsageStore {
             startWorker(for: provider)
         } else {
             enabled.remove(provider)
-            states.removeValue(forKey: provider)
         }
         defaults.set(visible, forKey: Self.visibilityKey(provider))
         onChange?()
@@ -120,6 +119,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
             if visible, items[provider] == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 item.autosaveName = "QuotaBar.\(provider.rawValue)"
+                item.isVisible = true
                 if let button = item.button {
                     button.target = self
                     button.action = #selector(togglePopover(_:))
@@ -128,9 +128,13 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
                 }
                 items[provider] = item
             }
-            if let item = items[provider], item.isVisible != visible {
-                if !visible, shownProvider == provider { popover?.close() }
-                item.isVisible = visible
+            if !visible, let item = items[provider] {
+                if shownProvider == provider { popover?.close() }
+                // Collapse the meter while keeping its position for menu bar managers.
+                item.length = 0
+                item.button?.isHidden = true
+                item.button?.setAccessibilityLabel(nil)
+                item.button?.toolTip = nil
             }
         }
 
@@ -173,6 +177,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
             let image = StatusGlyph.make(quotas: quotas, loading: state.loading, stale: state.error != nil)
             item.button?.image = image
             item.length = image.size.width + StatusGlyph.horizontalInset * 2
+            item.button?.isHidden = false
 
             let summary = quotas.map { "\($0.window.label) \($0.percentLabel) left" }.joined(separator: ", ")
             let stateText = state.error != nil ? "Usage unavailable" : (state.loading ? "Checking usage" : "No limits reported")
