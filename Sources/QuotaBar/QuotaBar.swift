@@ -116,7 +116,8 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
 
     private func syncItems() {
         for provider in Provider.allCases.reversed() {
-            if store.enabled.contains(provider), items[provider] == nil {
+            let visible = store.enabled.contains(provider)
+            if visible, items[provider] == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 item.autosaveName = "QuotaBar.\(provider.rawValue)"
                 if let button = item.button {
@@ -126,13 +127,14 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
                     addProviderMark(provider, to: button)
                 }
                 items[provider] = item
-            } else if !store.enabled.contains(provider), let item = items.removeValue(forKey: provider) {
-                if shownProvider == provider { popover?.close() }
-                NSStatusBar.system.removeStatusItem(item)
+            }
+            if let item = items[provider], item.isVisible != visible {
+                if !visible, shownProvider == provider { popover?.close() }
+                item.isVisible = visible
             }
         }
 
-        if items.isEmpty, settingsItem == nil {
+        if store.enabled.isEmpty, settingsItem == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             item.autosaveName = "QuotaBar.settings"
             item.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent",
@@ -141,7 +143,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
             item.button?.action = #selector(showServices)
             item.button?.toolTip = "QuotaBar Settings"
             settingsItem = item
-        } else if !items.isEmpty, let item = settingsItem {
+        } else if !store.enabled.isEmpty, let item = settingsItem {
             NSStatusBar.system.removeStatusItem(item)
             settingsItem = nil
         }
@@ -165,7 +167,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
 
     private func render() {
         syncItems()
-        for (provider, item) in items {
+        for (provider, item) in items where store.enabled.contains(provider) {
             let state = store.states[provider, default: ProviderState()]
             let quotas = state.snapshot?.compact ?? []
             let image = StatusGlyph.make(quotas: quotas, loading: state.loading, stale: state.error != nil)
