@@ -30,7 +30,7 @@ enum Provider: String, CaseIterable, Sendable {
         switch self {
         case .codex: "Install ChatGPT or the Codex CLI, then sign in with ChatGPT."
         case .antigravity: "Install the Antigravity CLI with Homebrew, then run agy login."
-        case .claude: "Install a current Claude Code CLI, then run claude auth login."
+        case .claude: "Open the Code tab in Claude Desktop or install a current Claude Code CLI."
         case .grok: "Install the Grok Build CLI, then run grok login."
         }
     }
@@ -129,10 +129,15 @@ enum QuotaReader {
 
         struct Result: Decodable {
             struct Limits: Decodable {
+                var limitId: String?
+                var limitName: String?
                 var primary: Limit?
                 var secondary: Limit?
+
+                var quotas: [Quota] { [primary, secondary].compactMap { $0?.quota } }
             }
             var rateLimits: Limits
+            var rateLimitsByLimitId: [String: Limits]?
         }
 
         var id: Int?
@@ -154,9 +159,15 @@ enum QuotaReader {
         if let error = reply?.error?["message"]?.value {
             throw failure(.codex, message: error)
         }
-        guard let limits = reply?.result?.rateLimits else { throw ReadError.unsupported(.codex) }
-        let quotas = [limits.primary, limits.secondary].compactMap { $0?.quota }
-        return snapshot([QuotaGroup(title: nil, quotas: quotas)])
+        guard let result = reply?.result else { throw ReadError.unsupported(.codex) }
+        let overall = result.rateLimits
+        let overallID = overall.limitId ?? "codex"
+        let buckets = result.rateLimitsByLimitId ?? [:]
+        let details: [QuotaGroup] = buckets.keys.sorted().compactMap { key in
+            guard let bucket = buckets[key], key != overallID, bucket.limitId != overallID else { return nil }
+            return QuotaGroup(title: bucket.limitName ?? key, quotas: bucket.quotas)
+        }
+        return snapshot([QuotaGroup(title: nil, quotas: overall.quotas)] + details)
     }
 
     private struct AntigravityReply: Decodable {

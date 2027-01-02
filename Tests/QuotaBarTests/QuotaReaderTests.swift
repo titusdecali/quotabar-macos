@@ -91,3 +91,21 @@ import Testing
     for provider in Provider.allCases { store.setEnabled(false, for: provider) }
     #expect(UsageStore(defaults: preferences).enabled.isEmpty)
 }
+
+@Test func codexShowsReportedModelBucketWithSharedQuota() throws {
+    let data = Data("""
+    {"id":2,"result":{
+        "rateLimits":{"limitId":"codex","primary":{"usedPercent":32,"windowDurationMins":10080}},
+        "rateLimitsByLimitId":{
+            "codex":{"limitId":"codex","primary":{"usedPercent":32,"windowDurationMins":10080}},
+            "astra":{"limitId":"astra","limitName":"Astra","primary":{"usedPercent":60,"windowDurationMins":10080}},
+            "burst":{"limitId":"burst","primary":{"usedPercent":15,"windowDurationMins":15}}
+        }
+    }}
+    """.replacingOccurrences(of: "\n", with: "").utf8)
+    let snapshot = try QuotaReader.codex(data)
+    #expect(snapshot.groups.count == 2)
+    #expect(snapshot.groups.last?.title == "Astra")
+    #expect(snapshot.groups.last?.quotas.first?.remaining == 40)
+    #expect(snapshot.compact.first?.remaining == 68)
+}
