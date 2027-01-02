@@ -4,6 +4,7 @@ import SwiftUI
 struct UsagePopover: View {
     var provider: Provider
     var store: UsageStore
+    var showServices: () -> Void
 
     private var state: ProviderState { store.states[provider, default: ProviderState()] }
     private var accent: Color {
@@ -11,6 +12,7 @@ struct UsagePopover: View {
         case .codex: .indigo
         case .antigravity: .blue
         case .claude: .orange
+        case .grok: .primary
         }
     }
 
@@ -113,6 +115,13 @@ struct UsagePopover: View {
                 Text("Checks every minute")
             }
             Spacer()
+            Button(action: showServices) {
+                Image(systemName: "gearshape").frame(width: 19, height: 19)
+            }
+            .buttonStyle(.borderless)
+            .help("Choose services")
+            .accessibilityLabel("Choose services")
+
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {

@@ -1,13 +1,15 @@
+import CoreFoundation
 import Foundation
 
 enum Provider: String, CaseIterable, Sendable {
-    case codex, antigravity, claude
+    case codex, antigravity, claude, grok
 
     var title: String {
         switch self {
         case .codex: "Codex"
         case .antigravity: "Antigravity"
         case .claude: "Claude"
+        case .grok: "Grok"
         }
     }
 
@@ -16,6 +18,7 @@ enum Provider: String, CaseIterable, Sendable {
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .antigravity: "paperplane.fill"
         case .claude: "asterisk"
+        case .grok: "circle.lefthalf.filled"
         }
     }
 
@@ -28,6 +31,7 @@ enum Provider: String, CaseIterable, Sendable {
         case .codex: "Install ChatGPT or the Codex CLI, then sign in with ChatGPT."
         case .antigravity: "Install the Antigravity CLI with Homebrew, then run agy login."
         case .claude: "Install a current Claude Code CLI, then run claude auth login."
+        case .grok: "Install the Grok Build CLI, then run grok login."
         }
     }
 
@@ -36,6 +40,7 @@ enum Provider: String, CaseIterable, Sendable {
         case .codex: URL(string: "https://learn.chatgpt.com/docs/quickstart")!
         case .antigravity: URL(string: "https://antigravity.google/docs/getting-started/?tab=cli")!
         case .claude: URL(string: "https://code.claude.com/docs/en/quickstart")!
+        case .grok: URL(string: "https://docs.grok.com/build/overview")!
         }
     }
 }
@@ -94,6 +99,7 @@ enum ReadError: LocalizedError {
         case .login(.codex): "Sign in with ChatGPT in Codex."
         case .login(.antigravity): "Run agy login in Terminal to connect Antigravity."
         case .login(.claude): "Run claude auth login in Terminal to connect Claude."
+        case .login(.grok): "Run grok login in Terminal to connect Grok."
         case .timeout(let provider): "\(provider.title) took too long to respond."
         case .unsupported(let provider): "\(provider.title) did not return readable limits. Check your plan and CLI version."
         case .failed(let provider): "Couldn’t read usage from \(provider.title)."
@@ -237,6 +243,27 @@ enum QuotaReader {
         }
         let groups = all.isEmpty ? modelGroups : [QuotaGroup(title: nil, quotas: all)] + modelGroups
         return snapshot(groups)
+    }
+
+    static func grok(_ data: Data) throws -> Snapshot {
+        let message = String(decoding: data, as: UTF8.self)
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let status = reply["status"] as? String else {
+            let error = failure(.grok, message: message)
+            if case .login = error { throw error }
+            throw ReadError.unsupported(.grok)
+        }
+        if status == "modelEndpoint" { return snapshot([]) }
+        guard status == "ok", reply["partialFailure"] == nil || reply["partialFailure"] is NSNull else {
+            throw ReadError.failed(.grok)
+        }
+        guard reply["period"] as? String == "weekly" else { return snapshot([]) }
+        guard let used = reply["usedPercent"] as? NSNumber,
+              CFGetTypeID(used) != CFBooleanGetTypeID(),
+              (0...100).contains(used.doubleValue) else { throw ReadError.unsupported(.grok) }
+        let resetsAt = (reply["resetsAt"] as? String).flatMap(isoDate)
+        let quota = Quota(window: .weekly, remaining: 100 - used.doubleValue, resetsAt: resetsAt)
+        return snapshot([QuotaGroup(title: nil, quotas: [quota])])
     }
 
     private static func snapshot(_ groups: [QuotaGroup]) -> Snapshot {

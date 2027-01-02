@@ -30,6 +30,7 @@ if [ -r "$chatgpt_icon" ]; then
 fi
 copy_provider_icon antigravity "/Applications/Antigravity.app/Contents/Resources/icon.icns"
 copy_provider_icon claude "/Applications/Claude.app/Contents/Resources/electron.icns"
+copy_provider_icon grok "/Applications/Grok Build.app/Contents/Resources/Cursor.icns"
 swift "$project/Support/Icon.swift" "$iconset/QuotaBar.iconset"
 iconutil -c icns "$iconset/QuotaBar.iconset" -o "$resources/QuotaBar.icns"
 codesign --force --sign - "$app"

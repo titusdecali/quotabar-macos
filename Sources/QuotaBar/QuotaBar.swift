@@ -13,43 +13,68 @@ final class UsageStore {
     static let interval = Duration.seconds(60)
 
     private(set) var states: [Provider: ProviderState] = [:]
+    private(set) var enabled: Set<Provider>
     @ObservationIgnored var onChange: (() -> Void)?
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var workers: [Provider: Task<Void, Never>] = [:]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        enabled = Set(Provider.allCases.filter { provider in
+            defaults.object(forKey: Self.visibilityKey(provider)) as? Bool ?? true
+        })
+    }
 
     func start() {
-        guard refreshTask == nil else { return }
-        refreshTask = Task {
-            let clock = ContinuousClock()
-            while !Task.isCancelled {
-                let next = clock.now.advanced(by: Self.interval)
-                await refresh()
-                try? await clock.sleep(until: next)
+        for provider in enabled { startWorker(for: provider) }
+    }
+
+    func setEnabled(_ visible: Bool, for provider: Provider) {
+        guard enabled.contains(provider) != visible else { return }
+        if visible {
+            enabled.insert(provider)
+            startWorker(for: provider)
+        } else {
+            enabled.remove(provider)
+            states.removeValue(forKey: provider)
+        }
+        defaults.set(visible, forKey: Self.visibilityKey(provider))
+        onChange?()
+    }
+
+    private static func visibilityKey(_ provider: Provider) -> String {
+        "provider.\(provider.rawValue).visible"
+    }
+
+    private func startWorker(for provider: Provider) {
+        guard workers[provider] == nil else { return }
+        workers[provider] = Task { [weak self] in
+            while self?.enabled.contains(provider) == true {
+                let result = await Task.detached(priority: .utility) {
+                    Result { try Command.read(provider) }
+                }.value
+                self?.apply(result, for: provider)
+                // Keep the same worker during the cooldown if the provider is toggled.
+                try? await ContinuousClock().sleep(for: Self.interval)
             }
+            self?.workers[provider] = nil
         }
     }
 
-    private func refresh() async {
-        await withTaskGroup(of: (Provider, Result<Snapshot, Error>).self) { group in
-            for provider in Provider.allCases {
-                group.addTask(priority: .utility) {
-                    (provider, Result { try Command.read(provider) })
-                }
-            }
-            for await (provider, result) in group {
-                var state = states[provider, default: ProviderState()]
-                state.loading = false
-                switch result {
-                case .success(let snapshot):
-                    state.snapshot = snapshot
-                    state.error = nil
-                case .failure(let error):
-                    state.error = error.localizedDescription
-                    if case ReadError.login = error { state.snapshot = nil }
-                }
-                states[provider] = state
-                onChange?()
-            }
+    private func apply(_ result: Result<Snapshot, Error>, for provider: Provider) {
+        guard enabled.contains(provider) else { return }
+        var state = states[provider, default: ProviderState()]
+        state.loading = false
+        switch result {
+        case .success(let snapshot):
+            state.snapshot = snapshot
+            state.error = nil
+        case .failure(let error):
+            state.error = error.localizedDescription
+            if case ReadError.login = error { state.snapshot = nil }
         }
+        states[provider] = state
+        onChange?()
     }
 }
 
@@ -59,22 +84,67 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
     private var items: [Provider: NSStatusItem] = [:]
     private var popover: NSPopover?
     private var shownProvider: Provider?
+    private var servicesWindow: NSWindow?
+    private var settingsItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        for provider in Provider.allCases.reversed() {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.autosaveName = "QuotaBar.\(provider.rawValue)"
-            if let button = item.button {
-                button.target = self
-                button.action = #selector(togglePopover(_:))
-                button.imagePosition = .imageOnly
-                addProviderMark(provider, to: button)
-            }
-            items[provider] = item
-        }
         store.onChange = { [weak self] in self?.render() }
         render()
         store.start()
+        if CommandLine.arguments.contains("--settings") { showServices() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showServices()
+        return false
+    }
+
+    @objc private func showServices() {
+        popover?.close()
+        if servicesWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: ServicesView(store: store)))
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.title = "QuotaBar Settings"
+            window.setContentSize(NSSize(width: 330, height: 313))
+            window.center()
+            servicesWindow = window
+        }
+        NSApplication.shared.activate()
+        servicesWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncItems() {
+        for provider in Provider.allCases.reversed() {
+            if store.enabled.contains(provider), items[provider] == nil {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                item.autosaveName = "QuotaBar.\(provider.rawValue)"
+                if let button = item.button {
+                    button.target = self
+                    button.action = #selector(togglePopover(_:))
+                    button.imagePosition = .imageOnly
+                    addProviderMark(provider, to: button)
+                }
+                items[provider] = item
+            } else if !store.enabled.contains(provider), let item = items.removeValue(forKey: provider) {
+                if shownProvider == provider { popover?.close() }
+                NSStatusBar.system.removeStatusItem(item)
+            }
+        }
+
+        if items.isEmpty, settingsItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.autosaveName = "QuotaBar.settings"
+            item.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent",
+                                        accessibilityDescription: "QuotaBar Settings")
+            item.button?.target = self
+            item.button?.action = #selector(showServices)
+            item.button?.toolTip = "QuotaBar Settings"
+            settingsItem = item
+        } else if !items.isEmpty, let item = settingsItem {
+            NSStatusBar.system.removeStatusItem(item)
+            settingsItem = nil
+        }
     }
 
     private func addProviderMark(_ provider: Provider, to button: NSStatusBarButton) {
@@ -94,6 +164,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func render() {
+        syncItems()
         for (provider, item) in items {
             let state = store.states[provider, default: ProviderState()]
             let quotas = state.snapshot?.compact ?? []
@@ -119,7 +190,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
         let panel = NSPopover()
         panel.behavior = .transient
         panel.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let view = UsagePopover(provider: provider, store: store)
+        let view = UsagePopover(provider: provider, store: store) { [weak self] in self?.showServices() }
         panel.contentViewController = NSHostingController(rootView: view)
         popover = panel
         shownProvider = provider

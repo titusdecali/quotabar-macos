@@ -16,6 +16,8 @@ enum Command {
         case .antigravity:
             let data = try run(provider, executable, ["usage", "--json"])
             return try QuotaReader.antigravity(data)
+        case .grok:
+            return try QuotaReader.grok(run(provider, executable, ["usage", "--json"]))
         case .claude:
             let versionOutput = try run(provider, executable, ["--version"])
             let version = String(decoding: versionOutput, as: UTF8.self).split(whereSeparator: \.isWhitespace).first
@@ -56,6 +58,8 @@ enum Command {
             candidates += [home.appending(path: ".local/share/agy/bin/agy"),
                            home.appending(path: ".agy/bin/agy"),
                            home.appending(path: ".gemini/antigravity-cli/bin/agy")]
+        case .grok:
+            candidates.append(home.appending(path: ".grok/bin/grok"))
         case .claude:
             let nvm = home.appending(path: ".nvm/versions/node")
             let versions = (try? files.contentsOfDirectory(atPath: nvm.path())) ?? []
@@ -91,12 +95,13 @@ enum Command {
         process.currentDirectoryURL = directory
         process.standardInput = inputPipe ?? FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        let diagnostics = provider == .grok ? Pipe() : nil
+        process.standardError = diagnostics ?? FileHandle.nullDevice
 
         var environment = ProcessInfo.processInfo.environment
         for key in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_API_KEY",
                     "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                    "OLDPWD", "INIT_CWD"] {
+                    "XAI_API_KEY", "GROK_API_KEY", "OLDPWD", "INIT_CWD"] {
             environment.removeValue(forKey: key)
         }
         let localBin = files.homeDirectoryForCurrentUser.appending(path: ".local/bin").path()
@@ -129,26 +134,45 @@ enum Command {
         var bytes = Data()
         var buffer = [UInt8](repeating: 0, count: 16_384)
         var lineStart = 0
-        var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var descriptors = [pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)]
+        if let diagnostics {
+            descriptors.append(pollfd(fd: diagnostics.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0))
+        }
+        var diagnosticBytes = Data()
 
         while ProcessInfo.processInfo.systemUptime < deadline {
-            let ready = poll(&descriptor, 1, 200)
+            let ready = descriptors.withUnsafeMutableBufferPointer {
+                poll($0.baseAddress, nfds_t($0.count), 200)
+            }
             if ready < 0 && errno != EINTR { throw ReadError.failed(provider) }
             guard ready > 0 else { continue }
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor.fd, $0.baseAddress, $0.count) }
-            if count == 0 { return bytes }
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw ReadError.failed(provider)
+            for index in descriptors.indices where descriptors[index].revents != 0 {
+                let fd = descriptors[index].fd
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw ReadError.failed(provider)
+                }
+                if count == 0 {
+                    descriptors[index].fd = -1
+                    continue
+                }
+                if index == 0 {
+                    bytes.append(contentsOf: buffer.prefix(count))
+                } else {
+                    diagnosticBytes.append(contentsOf: buffer.prefix(count))
+                }
             }
-            bytes.append(contentsOf: buffer.prefix(count))
-            guard bytes.count <= 1_048_576 else { throw ReadError.unsupported(provider) }
+            guard bytes.count + diagnosticBytes.count <= 1_048_576 else { throw ReadError.unsupported(provider) }
             if let responseID {
                 while let end = bytes[lineStart...].firstIndex(of: 10) {
                     let object = try? JSONSerialization.jsonObject(with: bytes[lineStart..<end]) as? [String: Any]
                     if object?["id"] as? Int == responseID { return bytes }
                     lineStart = end + 1
                 }
+            }
+            if descriptors.allSatisfy({ $0.fd < 0 }) {
+                return bytes.isEmpty ? diagnosticBytes : bytes
             }
         }
         throw ReadError.timeout(provider)
