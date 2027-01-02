@@ -23,6 +23,17 @@ final class UsageStore {
         enabled = Set(Provider.allCases.filter { provider in
             defaults.object(forKey: Self.visibilityKey(provider)) as? Bool ?? true
         })
+        for provider in Provider.allCases {
+            renewalDays[provider] = defaults.integer(forKey: "provider.\(provider.rawValue).renewalDay")
+        }
+    }
+
+    private(set) var renewalDays: [Provider: Int] = [:]
+
+    func setRenewalDay(_ day: Int, for provider: Provider) {
+        guard (0...31).contains(day) else { return }
+        renewalDays[provider] = day
+        defaults.set(day, forKey: "provider.\(provider.rawValue).renewalDay")
     }
 
     func start() {

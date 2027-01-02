@@ -33,12 +33,53 @@ struct UsagePopover: View {
                     .padding(18)
             }
             Divider()
+            renewal
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+            Divider()
             footer
                 .padding(.horizontal, 18)
                 .padding(.vertical, 9)
         }
         .frame(width: 310)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var renewal: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let day = store.renewalDays[provider] ?? 0
+            Menu {
+                Picker("Monthly renewal day", selection: Binding(
+                    get: { store.renewalDays[provider] ?? 0 },
+                    set: { store.setRenewalDay($0, for: provider) }
+                )) {
+                    Text("No monthly renewal").tag(0)
+                    ForEach(1...31, id: \.self) { number in
+                        Text("Day \(number)").tag(number)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack {
+                    Image(systemName: "calendar")
+                    if let date = Timing.renewal(day: day, from: context.date) {
+                        Text("Est. renewal")
+                        Spacer()
+                        Text(date.formatted(date: .abbreviated, time: .omitted))
+                            .fontWeight(.medium)
+                    } else {
+                        Text("Set monthly renewal day")
+                        Spacer()
+                    }
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .font(.callout)
+            .help("Based on the billing day you choose for this service on this Mac. Short months use the last day.")
+        }
     }
 
     private var header: some View {
@@ -140,14 +181,6 @@ private struct QuotaRow: View {
     var quota: Quota
     var accent: Color
 
-    private var resetText: String? {
-        if let label = quota.resetLabel, !label.isEmpty { return "Resets \(label)" }
-        if let date = quota.resetsAt {
-            return "Resets " + date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        }
-        return nil
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
@@ -167,8 +200,11 @@ private struct QuotaRow: View {
             .frame(height: 4)
             .accessibilityHidden(true)
 
-            if let resetText {
-                Text(resetText)
+            if let date = quota.resetsAt {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(Timing.countdown(to: date, from: context.date))
+                        .monospacedDigit()
+                }
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

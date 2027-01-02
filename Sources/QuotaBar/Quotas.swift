@@ -241,7 +241,9 @@ enum QuotaReader {
             let window: Window = match.1 == "Current session" ? .fiveHour : .weekly
             let resetLabel = match.4.range(of: "resets ", options: .caseInsensitive)
                 .map { String(match.4[$0.upperBound...]).trimmingCharacters(in: .whitespaces) }
-            let quota = Quota(window: window, remaining: 100 - used, resetLabel: resetLabel)
+            let quota = Quota(window: window, remaining: 100 - used,
+                              resetsAt: resetLabel.flatMap { Timing.claudeReset($0, from: .now) },
+                              resetLabel: resetLabel)
             if let group = match.2, group.lowercased() != "all models" {
                 modelGroups.append(QuotaGroup(title: String(group), quotas: [quota]))
             } else {
